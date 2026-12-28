@@ -254,8 +254,8 @@ function inferYear(month, ts) {
   let y = isNaN(d) ? new Date().getFullYear() : d.getFullYear();
   const mi = monthOrderIndex(month), nm = isNaN(d) ? new Date().getMonth() : d.getMonth();
   if (mi === 99) return y;
-  if (mi - nm >= 6) y -= 1; else if (nm - mi >= 6) y += 1;
-  return y;
+  if (mi - nm >= 6) y -= 1; // ex.: arquivo de Dezembro enviado em Janeiro = ano anterior
+  return y;                 // meses anteriores ao envio (carga histórica) ficam no ano do envio; p/ outro ano, use o campo Ano
 }
 function snapYear(sn) {
   if (!Number.isInteger(sn.year)) sn.year = inferYear(sn.month, sn.timestamp);
@@ -271,6 +271,11 @@ function normalizeDataset(ds) {
   let changed = false;
   (ds.snapshots || []).forEach(sn => {
     if (!Number.isInteger(sn.year)) { sn.year = inferYear(sn.month, sn.timestamp); changed = true; }
+    if (!sn.fixAno1228) {
+      const ty = new Date(sn.timestamp).getFullYear();
+      if (Number.isInteger(ty) && Number.isInteger(sn.year) && sn.year === ty + 1) { sn.year = ty; }
+      sn.fixAno1228 = true; changed = true;
+    }
     if (!sn.fixDatas1228) {
       (sn.rows || []).forEach(r => { if (r.dataOcorrencia === '2026-11-18' || r.dataAuto) { r.dataOcorrencia = null; r.dataAuto = false; changed = true; } });
       sn.fixDatas1228 = true; changed = true;
@@ -1321,7 +1326,17 @@ function renderHistory() {
   [...DATASET.snapshots].reverse().forEach(s => {
     const div = document.createElement('div');
     div.className = 'history-item';
-    div.innerHTML = `<span class="when">${fmtStamp(s.timestamp)}</span><span class="meta">${canonicalMonthName(s.month)}/${snapYear(s)} &middot; ${s.rows.length} modelos &middot; ${s.uploader || 'PCP'}</span>`;
+    const cy = snapYear(s), base = new Date().getFullYear();
+    const ys = [...new Set([base - 2, base - 1, base, base + 1, cy])].sort((a, b) => a - b);
+    div.innerHTML = `<span class="when">${fmtStamp(s.timestamp)}</span><span class="meta">${canonicalMonthName(s.month)}/${cy} &middot; ${s.rows.length} modelos &middot; ${s.uploader || 'PCP'} &middot; ano: <select class="hist-year" title="Corrigir o ano desta carga" style="font:inherit;font-size:11px;padding:1px 4px;border:1px solid #e3e7ee;border-radius:6px;background:#fff;">${ys.map(y => `<option value="${y}"${y === cy ? ' selected' : ''}>${y}</option>`).join('')}</select></span>`;
+    div.querySelector('.hist-year').onchange = ev => {
+      const ny = parseInt(ev.target.value, 10);
+      if (!Number.isInteger(ny) || ny === s.year) return;
+      s.year = ny; s.fixAno1228 = true;
+      const ys2 = yearsAvailable(); if (!ys2.includes(STATE.year)) STATE.year = ny;
+      saveDataset(1, true); renderAll();
+      toast(`${canonicalMonthName(s.month)} movido para ${ny}.`);
+    };
     list.appendChild(div);
   });
 }
@@ -1529,7 +1544,7 @@ async function handleFile(file) {
       id: 'snap-' + Date.now(),
       month,
       year: (parseInt((document.getElementById('upload-year') || {}).value, 10) || inferYear(month)),
-      fixDatas1228: true,
+      fixDatas1228: true, fixAno1228: true,
       timestamp: nowStamp(),
       uploader: uploaderName || 'PCP',
       rows
